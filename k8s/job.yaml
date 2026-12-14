@@ -1,0 +1,29 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cats-vs-dogs-init-job
+  labels:
+    app: cats-vs-dogs
+    task: init-check
+spec:
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        app: cats-vs-dogs
+        task: init-check
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: init-worker
+          image: cats-vs-dogs:2.0
+          imagePullPolicy: IfNotPresent
+          command:
+            - python
+            - -c
+            - |
+              import urllib.request
+              print("Starting one-time Cats vs Dogs background verification task...")
+              resp = urllib.request.urlopen("http://cats-vs-dogs-service/healthz", timeout=5)
+              print("Service health check response:", resp.read().decode())
+              print("One-time background task completed successfully.")

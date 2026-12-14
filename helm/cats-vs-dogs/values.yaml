@@ -1,0 +1,26 @@
+replicaCount: 2
+
+image:
+  repository: cats-vs-dogs
+  tag: "2.0"
+  pullPolicy: IfNotPresent
+
+service:
+  type: NodePort
+  port: 80
+  targetPort: 8080
+  nodePort: 30089
+
+config:
+  appEnv: "staging"
+  appTitle: "Cats vs Dogs"
+  logLevel: "INFO"
+  voteCacheTtl: "300"
+
+resources:
+  requests:
+    cpu: "100m"
+    memory: "128Mi"
+  limits:
+    cpu: "250m"
+    memory: "256Mi"

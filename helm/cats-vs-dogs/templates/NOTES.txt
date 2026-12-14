@@ -1,0 +1,4 @@
+Cats vs Dogs Helm release "{{ .Release.Name }}" deployed!
+- Replicas: {{ .Values.replicaCount }}
+- Environment: {{ .Values.config.appEnv }} (LOG_LEVEL={{ .Values.config.logLevel }})
+- Service: {{ include "cats-vs-dogs.fullname" . }}-svc ({{ .Values.service.type }} port {{ .Values.service.nodePort }})

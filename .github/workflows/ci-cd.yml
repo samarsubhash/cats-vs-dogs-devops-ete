@@ -1,0 +1,162 @@
+name: Cats vs Dogs CI/CD Pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository_owner }}/cats-vs-dogs
+  APP_VERSION: v3.0
+
+jobs:
+  build:
+    name: Build App & Docker Image
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Syntax check application source
+        run: python -m py_compile app/app.py app/test_app.py
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./app
+          push: false
+          load: true
+          build-args: |
+            APP_VERSION=${{ env.APP_VERSION }}
+          tags: |
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.APP_VERSION }}
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
+
+      - name: Save built image artifact
+        run: docker save ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.APP_VERSION }} -o /tmp/cats-vs-dogs.tar
+
+      - name: Upload Docker image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cats-vs-dogs-image
+          path: /tmp/cats-vs-dogs.tar
+          retention-days: 1
+
+  test:
+    name: Automated Testing
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run unit & HTTP endpoint tests
+        run: python -m unittest discover -s app -v
+
+      - name: Download built Docker image
+        uses: actions/download-artifact@v4
+        with:
+          name: cats-vs-dogs-image
+          path: /tmp
+
+      - name: Container smoke test
+        run: |
+          docker load -i /tmp/cats-vs-dogs.tar
+          docker run -d --name smoke-app -p 18080:8080 ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.APP_VERSION }}
+          sleep 2
+          curl -fsS http://localhost:18080/healthz
+          docker rm -f smoke-app
+
+  publish:
+    name: Publish Image to GHCR
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download built Docker image
+        uses: actions/download-artifact@v4
+        with:
+          name: cats-vs-dogs-image
+          path: /tmp
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tag and push versioned images
+        run: |
+          docker load -i /tmp/cats-vs-dogs.tar
+          docker tag ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.APP_VERSION }} ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
+          docker tag ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.APP_VERSION }} ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+          docker push ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.APP_VERSION }}
+          docker push ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
+          docker push ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+
+  deploy:
+    name: Deploy to Kubernetes
+    needs: publish
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate Kubernetes manifests
+        uses: docker://ghcr.io/yannh/kubeconform:v0.6.7-alpine
+        with:
+          args: -summary -strict -ignore-filename-pattern 'secret\.yaml$' k8s/
+
+      - name: Log in to GHCR and pull published image
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull published image
+        run: docker pull ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.APP_VERSION }}
+
+      - name: Provision Kubernetes cluster
+        uses: helm/kind-action@v1.12.0
+
+      - name: Load published image into cluster
+        run: kind load docker-image ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.APP_VERSION }}
+
+      - name: Deploy and verify rolling update
+        run: |
+          kubectl apply -f k8s/deployment.yaml
+          kubectl apply -f k8s/service.yaml
+          kubectl set image deployment/cats-vs-dogs-deployment cats-vs-dogs=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.APP_VERSION }}
+          kubectl rollout status deployment/cats-vs-dogs-deployment --timeout=120s
+          kubectl get deployments,pods,svc
+
+      - name: Verify live application accessibility
+        run: |
+          kubectl port-forward svc/cats-vs-dogs-service 18080:80 &
+          PF_PID=$!
+          sleep 3
+          curl -fsS http://localhost:18080/healthz
+          kill $PF_PID || true

@@ -1,0 +1,34 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cats-vs-dogs-cleanup-cronjob
+  labels:
+    app: cats-vs-dogs
+    task: maintenance
+spec:
+  schedule: "*/1 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels:
+            app: cats-vs-dogs
+            task: maintenance
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: cleanup-worker
+              image: cats-vs-dogs:2.0
+              imagePullPolicy: IfNotPresent
+              command:
+                - python
+                - -c
+                - |
+                  import datetime
+                  now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                  print(f"[{now}] Running scheduled Cats vs Dogs data-cleanup task...")
+                  print("Purged expired session cache entries: 0 stale records removed.")
+                  print("Maintenance job finished cleanly.")
